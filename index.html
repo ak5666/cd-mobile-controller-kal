@@ -1,0 +1,1616 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>SHM Remote Controller — Kalman Structural Monitoring</title>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        mono: ['"JetBrains Mono"', 'monospace'],
+                        sans: ['"Space Grotesk"', 'sans-serif'],
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        :root {
+            --bg: #060a10;
+            --card: #0b1018;
+            --card-border: #14202e;
+            --accent: #00e5a0;
+            --accent-dim: rgba(0,229,160,0.12);
+            --warning: #ffb800;
+            --warning-dim: rgba(255,184,0,0.12);
+            --alert: #ff2d55;
+            --alert-dim: rgba(255,45,85,0.12);
+            --text: #b8c8d8;
+            --text-bright: #e4eef6;
+            --text-muted: #3e5060;
+            --firebase: #ffca28;
+            --firebase-dim: rgba(255,202,40,0.10);
+        }
+
+        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+        html { font-size: 16px; }
+
+        body {
+            font-family: 'Space Grotesk', sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            min-height: 100vh;
+            overflow-x: hidden;
+        }
+
+        body::before {
+            content: '';
+            position: fixed; inset: 0;
+            background-image:
+                linear-gradient(rgba(0,229,160,0.025) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(0,229,160,0.025) 1px, transparent 1px);
+            background-size: 48px 48px;
+            pointer-events: none; z-index: 0;
+        }
+
+        body::after {
+            content: '';
+            position: fixed; top: -20%; left: 50%;
+            transform: translateX(-50%);
+            width: 140%; height: 60%;
+            background: radial-gradient(ellipse, rgba(0,229,160,0.04) 0%, transparent 70%);
+            pointer-events: none; z-index: 0;
+            transition: background 1s ease;
+        }
+
+        body.alert-mode::after { background: radial-gradient(ellipse, rgba(255,45,85,0.06) 0%, transparent 70%); }
+        body.warning-mode::after { background: radial-gradient(ellipse, rgba(255,184,0,0.04) 0%, transparent 70%); }
+
+        .scan-line {
+            position: fixed; top: 0; left: 0; right: 0; height: 2px;
+            background: linear-gradient(90deg, transparent 0%, var(--accent) 50%, transparent 100%);
+            opacity: 0.15; animation: scanDown 6s linear infinite;
+            pointer-events: none; z-index: 1;
+        }
+
+        body.alert-mode .scan-line {
+            background: linear-gradient(90deg, transparent 0%, var(--alert) 50%, transparent 100%);
+            opacity: 0.25;
+        }
+
+        @keyframes scanDown { 0% { top: -2px; } 100% { top: 100vh; } }
+
+        /* Header */
+        .site-header {
+            position: sticky; top: 0; z-index: 100;
+            background: rgba(6,10,16,0.88); backdrop-filter: blur(16px);
+            border-bottom: 1px solid var(--card-border);
+            padding: 0.6rem 1rem;
+            display: flex; align-items: center; justify-content: space-between;
+        }
+
+        .header-left { display: flex; align-items: center; gap: 0.6rem; }
+
+        .logo-icon {
+            width: 36px; height: 36px; border-radius: 9px;
+            background: linear-gradient(135deg, var(--accent), #00b87a);
+            display: flex; align-items: center; justify-content: center;
+            color: #060a10; font-size: 0.85rem; flex-shrink: 0;
+        }
+
+        .header-title { font-size: 0.9rem; font-weight: 600; color: var(--text-bright); line-height: 1.2; }
+        .header-sub { font-size: 0.58rem; color: var(--text-muted); font-family: 'JetBrains Mono', monospace; letter-spacing: 0.05em; }
+
+        .header-right { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; justify-content: flex-end; }
+
+        .fb-badge {
+            display: flex; align-items: center; gap: 0.35rem;
+            font-size: 0.55rem; font-family: 'JetBrains Mono', monospace;
+            font-weight: 600; letter-spacing: 0.08em;
+            padding: 0.2rem 0.5rem; border-radius: 6px;
+            border: 1px solid rgba(255,202,40,0.2);
+            background: var(--firebase-dim); transition: all 0.4s;
+        }
+
+        .fb-badge.connected { color: var(--firebase); border-color: rgba(255,202,40,0.3); }
+        .fb-badge.disconnected { color: var(--alert); border-color: rgba(255,45,85,0.2); background: var(--alert-dim); }
+        .fb-badge.connecting { color: var(--text-muted); border-color: var(--card-border); }
+
+        .fb-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--firebase); transition: background 0.4s; }
+        .fb-badge.connected .fb-dot { background: var(--firebase); animation: pulse-dot 2s ease-in-out infinite; }
+        .fb-badge.disconnected .fb-dot { background: var(--alert); animation: none; }
+        .fb-badge.connecting .fb-dot { background: var(--text-muted); animation: pulse-dot 0.6s ease-in-out infinite; }
+
+        .live-badge {
+            display: flex; align-items: center; gap: 0.35rem;
+            font-size: 0.6rem; font-family: 'JetBrains Mono', monospace;
+            font-weight: 600; color: var(--accent); letter-spacing: 0.08em;
+        }
+
+        .live-dot {
+            width: 6px; height: 6px; border-radius: 50%;
+            background: var(--accent); animation: pulse-dot 2s ease-in-out infinite;
+        }
+
+        @keyframes pulse-dot {
+            0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(0,229,160,0.5); }
+            50% { opacity: 0.6; box-shadow: 0 0 0 4px rgba(0,229,160,0); }
+        }
+
+        .timestamp { font-size: 0.55rem; font-family: 'JetBrains Mono', monospace; color: var(--text-muted); }
+
+        .mute-btn {
+            width: 32px; height: 32px; border-radius: 8px;
+            border: 1px solid var(--card-border); background: var(--card);
+            color: var(--text-muted); cursor: pointer;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 0.7rem; transition: all 0.2s;
+        }
+        .mute-btn:hover { border-color: var(--accent); color: var(--accent); }
+        .mute-btn.muted { color: var(--alert); border-color: rgba(255,45,85,0.3); }
+
+        /* Mode Banner */
+        .mode-banner {
+            margin: 0.65rem 0.75rem; padding: 0.65rem 0.85rem;
+            border-radius: 12px; display: flex; align-items: center;
+            gap: 0.65rem; transition: all 0.6s ease; position: relative; overflow: hidden;
+        }
+
+        .mode-banner.safe { background: var(--accent-dim); border: 1px solid rgba(0,229,160,0.2); }
+        .mode-banner.warning { background: var(--warning-dim); border: 1px solid rgba(255,184,0,0.25); }
+        .mode-banner.alert {
+            background: var(--alert-dim); border: 1px solid rgba(255,45,85,0.3);
+            animation: alert-pulse 1.5s ease-in-out infinite;
+        }
+
+        @keyframes alert-pulse {
+            0%, 100% { box-shadow: 0 0 0 0 rgba(255,45,85,0.2); }
+            50% { box-shadow: 0 0 20px 4px rgba(255,45,85,0.15); }
+        }
+
+        .mode-icon-box {
+            width: 38px; height: 38px; border-radius: 9px;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 0.9rem; flex-shrink: 0; transition: all 0.4s;
+        }
+
+        .safe .mode-icon-box { background: rgba(0,229,160,0.15); color: var(--accent); }
+        .warning .mode-icon-box { background: rgba(255,184,0,0.15); color: var(--warning); }
+        .alert .mode-icon-box { background: rgba(255,45,85,0.15); color: var(--alert); }
+
+        .mode-label { font-weight: 700; font-size: 0.8rem; letter-spacing: 0.1em; transition: color 0.4s; }
+        .safe .mode-label { color: var(--accent); }
+        .warning .mode-label { color: var(--warning); }
+        .alert .mode-label { color: var(--alert); }
+        .mode-desc { font-size: 0.62rem; color: var(--text-muted); display: block; margin-top: 2px; }
+
+        /* ===========================
+           EMERGENCY ALERT BUTTON
+        =========================== */
+        .alert-action-row {
+            margin: 0 0.75rem 0.65rem;
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 0.65rem;
+        }
+
+        .alert-btn {
+            position: relative;
+            display: flex; align-items: center; justify-content: center; gap: 0.6rem;
+            padding: 0.85rem 1rem;
+            border-radius: 12px;
+            font-family: 'Space Grotesk', sans-serif;
+            font-size: 0.8rem; font-weight: 700;
+            letter-spacing: 0.06em;
+            cursor: pointer;
+            border: 2px solid transparent;
+            transition: all 0.25s ease;
+            overflow: hidden;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        .alert-btn i { font-size: 0.9rem; }
+
+        /* Trigger button */
+        .alert-btn-trigger {
+            background: linear-gradient(135deg, rgba(255,45,85,0.12), rgba(255,45,85,0.06));
+            border-color: rgba(255,45,85,0.3);
+            color: var(--alert);
+        }
+
+        .alert-btn-trigger:hover {
+            background: linear-gradient(135deg, rgba(255,45,85,0.2), rgba(255,45,85,0.1));
+            border-color: rgba(255,45,85,0.5);
+            box-shadow: 0 0 25px rgba(255,45,85,0.15);
+            transform: translateY(-1px);
+        }
+
+        .alert-btn-trigger:active { transform: translateY(0) scale(0.98); }
+
+        .alert-btn-trigger.active {
+            background: linear-gradient(135deg, var(--alert), #cc1a40);
+            border-color: var(--alert);
+            color: #fff;
+            animation: alert-btn-pulse 1.2s ease-in-out infinite;
+            box-shadow: 0 0 30px rgba(255,45,85,0.3);
+        }
+
+        .alert-btn-trigger.active:hover {
+            box-shadow: 0 0 40px rgba(255,45,85,0.4);
+        }
+
+        @keyframes alert-btn-pulse {
+            0%, 100% { box-shadow: 0 0 20px rgba(255,45,85,0.2); }
+            50% { box-shadow: 0 0 35px rgba(255,45,85,0.35), 0 0 60px rgba(255,45,85,0.1); }
+        }
+
+        /* Shimmer on active button */
+        .alert-btn-trigger.active::after {
+            content: '';
+            position: absolute; top: 0; left: -100%; width: 100%; height: 100%;
+            background: linear-gradient(90deg, transparent, rgba(255,255,255,0.1), transparent);
+            animation: shimmer 2s ease-in-out infinite;
+        }
+
+        @keyframes shimmer { 0% { left: -100%; } 100% { left: 100%; } }
+
+        /* Reset button */
+        .alert-btn-reset {
+            background: linear-gradient(135deg, rgba(0,229,160,0.08), rgba(0,229,160,0.04));
+            border-color: rgba(0,229,160,0.2);
+            color: var(--accent);
+        }
+
+        .alert-btn-reset:hover {
+            background: linear-gradient(135deg, rgba(0,229,160,0.15), rgba(0,229,160,0.08));
+            border-color: rgba(0,229,160,0.4);
+            box-shadow: 0 0 25px rgba(0,229,160,0.1);
+            transform: translateY(-1px);
+        }
+
+        .alert-btn-reset:active { transform: translateY(0) scale(0.98); }
+
+        .alert-btn-reset.disabled {
+            opacity: 0.3; pointer-events: none;
+            border-color: rgba(255,255,255,0.05);
+            color: var(--text-muted);
+        }
+
+        /* Alert timestamp sub-label */
+        .alert-btn-sub {
+            display: block;
+            font-size: 0.5rem;
+            font-family: 'JetBrains Mono', monospace;
+            font-weight: 400;
+            opacity: 0.6;
+            letter-spacing: 0.04em;
+            margin-top: 2px;
+        }
+
+        /* Manual alert indicator on mode banner */
+        .manual-alert-tag {
+            position: absolute;
+            top: 6px; right: 10px;
+            font-size: 0.45rem;
+            font-family: 'JetBrains Mono', monospace;
+            color: var(--alert);
+            letter-spacing: 0.1em;
+            font-weight: 700;
+            opacity: 0;
+            transition: opacity 0.3s;
+        }
+
+        .manual-alert-tag.visible { opacity: 1; }
+
+        /* Sync row */
+        .sync-row {
+            margin: 0 0.75rem; padding: 0.5rem 0.75rem;
+            background: rgba(11, 16, 24, 0.55);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(20, 32, 46, 0.9);
+            border-radius: 10px; display: flex; align-items: center;
+            justify-content: space-between; gap: 0.5rem; margin-bottom: 0.65rem;
+        }
+
+        .sync-left { display: flex; align-items: center; gap: 0.5rem; }
+
+        .sync-icon {
+            width: 28px; height: 28px; border-radius: 7px;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 0.65rem; transition: all 0.4s;
+        }
+
+        .sync-icon.online { background: var(--firebase-dim); color: var(--firebase); }
+        .sync-icon.offline { background: var(--alert-dim); color: var(--alert); }
+
+        .sync-label { font-size: 0.6rem; font-family: 'JetBrains Mono', monospace; }
+        .sync-title { color: var(--text-bright); font-weight: 600; }
+        .sync-sub { color: var(--text-muted); font-size: 0.5rem; display: block; }
+
+        .sync-pulse {
+            width: 8px; height: 8px; border-radius: 50%;
+            background: var(--firebase); animation: pulse-dot 2s ease-in-out infinite;
+            transition: background 0.4s;
+        }
+
+        .sync-pulse.off { background: var(--alert); animation: none; }
+
+        /* Main container */
+        .main-container {
+            position: relative; z-index: 2;
+            max-width: 1100px; margin: 0 auto;
+            padding: 0 0.75rem 2rem;
+        }
+
+        .controls-grid {
+            display: grid; grid-template-columns: 1fr; gap: 0.65rem;
+        }
+
+        @media (min-width: 768px) {
+            .controls-grid { grid-template-columns: repeat(3, 1fr); }
+        }
+
+        .control-card {
+            background: rgba(11, 16, 24, 0.55);
+            backdrop-filter: blur(14px);
+            -webkit-backdrop-filter: blur(14px);
+            border: 1px solid rgba(20, 32, 46, 0.9);
+            border-radius: 14px; padding: 1rem;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+            transition: border-color 0.5s, box-shadow 0.5s, transform 0.25s ease;
+            position: relative; overflow: hidden;
+        }
+
+        .control-card:active { transform: scale(0.995); }
+
+        .control-card::before {
+            content: ''; position: absolute; top: 0; left: 0; right: 0; height: 2px;
+            transition: background 0.5s; background: var(--accent); opacity: 0.5;
+        }
+
+        .control-card.card-warning::before { background: var(--warning); opacity: 0.7; }
+        .control-card.card-warning { border-color: rgba(255,184,0,0.2); }
+        .control-card.card-alert::before { background: var(--alert); opacity: 1; }
+        .control-card.card-alert { border-color: rgba(255,45,85,0.25); box-shadow: 0 0 30px -10px rgba(255,45,85,0.15); }
+
+        .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.65rem; }
+        .card-head-left { display: flex; align-items: center; gap: 0.45rem; }
+
+        .card-icon {
+            width: 30px; height: 30px; border-radius: 8px;
+            background: rgba(0,229,160,0.1); display: flex;
+            align-items: center; justify-content: center;
+            color: var(--accent); font-size: 0.7rem; transition: all 0.4s;
+        }
+
+        .card-warning .card-icon { background: rgba(255,184,0,0.1); color: var(--warning); }
+        .card-alert .card-icon { background: rgba(255,45,85,0.1); color: var(--alert); }
+
+        .card-name { font-size: 0.75rem; font-weight: 600; color: var(--text-bright); }
+
+        .card-status-dot {
+            width: 7px; height: 7px; border-radius: 50%;
+            background: var(--accent); transition: background 0.4s;
+        }
+
+        .card-warning .card-status-dot { background: var(--warning); }
+        .card-alert .card-status-dot { background: var(--alert); animation: pulse-dot 1s ease-in-out infinite; }
+
+        .value-display { margin-bottom: 0.5rem; }
+
+        .value-num {
+            font-family: 'JetBrains Mono', monospace; font-size: 1.85rem;
+            font-weight: 700; color: var(--text-bright); line-height: 1;
+            transition: color 0.4s;
+        }
+
+        .card-alert .value-num { color: var(--alert); }
+        .card-warning .value-num { color: var(--warning); }
+
+        .value-unit { font-size: 0.7rem; color: var(--text-muted); margin-left: 0.2rem; font-family: 'JetBrains Mono', monospace; }
+
+        .progress-track {
+            width: 100%; height: 4px; background: rgba(255,255,255,0.05);
+            border-radius: 4px; margin-bottom: 0.65rem; overflow: hidden;
+        }
+
+        .progress-fill { height: 100%; border-radius: 4px; transition: width 0.3s ease, background 0.5s ease; background: var(--accent); }
+        .card-warning .progress-fill { background: var(--warning); }
+        .card-alert .progress-fill { background: var(--alert); }
+
+        .slider-row { display: flex; align-items: center; gap: 0.4rem; margin-bottom: 0.5rem; }
+
+        .ctrl-btn {
+            width: 36px; height: 36px; border-radius: 9px;
+            border: 1px solid var(--card-border); background: rgba(255,255,255,0.03);
+            color: var(--text); font-size: 0.8rem; cursor: pointer;
+            display: flex; align-items: center; justify-content: center;
+            transition: all 0.15s; flex-shrink: 0; -webkit-tap-highlight-color: transparent;
+        }
+
+        .ctrl-btn:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-dim); }
+        .ctrl-btn:active { transform: scale(0.92); }
+
+        input[type="range"] {
+            -webkit-appearance: none; appearance: none;
+            width: 100%; height: 6px; border-radius: 6px;
+            background: rgba(255,255,255,0.06); outline: none; cursor: pointer;
+        }
+
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none; width: 20px; height: 20px; border-radius: 50%;
+            background: var(--accent); border: 3px solid var(--bg);
+            box-shadow: 0 0 8px rgba(0,229,160,0.3); cursor: pointer;
+            transition: box-shadow 0.3s, background 0.3s;
+        }
+
+        input[type="range"]::-moz-range-thumb {
+            width: 20px; height: 20px; border-radius: 50%;
+            background: var(--accent); border: 3px solid var(--bg);
+            box-shadow: 0 0 8px rgba(0,229,160,0.3); cursor: pointer;
+        }
+
+        .card-warning input[type="range"]::-webkit-slider-thumb { background: var(--warning); box-shadow: 0 0 8px rgba(255,184,0,0.3); }
+        .card-warning input[type="range"]::-moz-range-thumb { background: var(--warning); box-shadow: 0 0 8px rgba(255,184,0,0.3); }
+        .card-alert input[type="range"]::-webkit-slider-thumb { background: var(--alert); box-shadow: 0 0 8px rgba(255,45,85,0.3); }
+        .card-alert input[type="range"]::-moz-range-thumb { background: var(--alert); box-shadow: 0 0 8px rgba(255,45,85,0.3); }
+
+        .sparkline-canvas { width: 100%; height: 36px; display: block; margin-bottom: 0.35rem; }
+
+        .kf-row { display: flex; align-items: center; gap: 0.4rem; font-size: 0.55rem; font-family: 'JetBrains Mono', monospace; }
+        .kf-label { color: var(--text-muted); }
+        .kf-value { color: var(--accent); transition: color 0.4s; }
+        .card-warning .kf-value { color: var(--warning); }
+        .card-alert .kf-value { color: var(--alert); }
+
+        .remote-tag {
+            position: absolute; top: 8px; right: 10px;
+            font-size: 0.45rem; font-family: 'JetBrains Mono', monospace;
+            color: var(--firebase); letter-spacing: 0.08em;
+            opacity: 0; transition: opacity 0.3s;
+            display: flex; align-items: center; gap: 3px;
+        }
+
+        .remote-tag.visible { opacity: 1; }
+        .remote-tag i { font-size: 0.4rem; }
+
+        .section-title {
+            font-size: 0.7rem; font-weight: 600; color: var(--text-muted);
+            letter-spacing: 0.1em; text-transform: uppercase;
+            margin-bottom: 0.65rem; padding-left: 0.25rem;
+        }
+
+        /* Health Panel */
+        .health-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.65rem; }
+
+        @media (min-width: 768px) { .health-grid { grid-template-columns: 1fr 1fr 1fr 1fr; } }
+
+        .health-card {
+            background: rgba(11, 16, 24, 0.55);
+            backdrop-filter: blur(14px);
+            -webkit-backdrop-filter: blur(14px);
+            border: 1px solid rgba(20, 32, 46, 0.9);
+            border-radius: 12px; padding: 0.85rem; text-align: center;
+            box-shadow: 0 8px 28px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+            transition: border-color 0.5s, box-shadow 0.4s ease;
+        }
+
+        .gauge-wrap { position: relative; width: 110px; height: 110px; margin: 0 auto 0.4rem; }
+        .gauge-svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+        .gauge-bg { fill: none; stroke: rgba(255,255,255,0.05); stroke-width: 8; }
+
+        .gauge-arc {
+            fill: none; stroke: var(--accent); stroke-width: 8;
+            stroke-linecap: round; stroke-dasharray: 283; stroke-dashoffset: 0;
+            transition: stroke-dashoffset 0.8s ease, stroke 0.5s ease;
+        }
+
+        .gauge-center {
+            position: absolute; inset: 0; display: flex;
+            flex-direction: column; align-items: center; justify-content: center;
+        }
+
+        .gauge-val {
+            font-family: 'JetBrains Mono', monospace; font-size: 1.35rem;
+            font-weight: 700; color: var(--text-bright); line-height: 1; transition: color 0.4s;
+        }
+
+        .gauge-lbl { font-size: 0.5rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.1em; margin-top: 2px; }
+
+        .ind-icon { font-size: 0.9rem; margin-bottom: 0.35rem; color: var(--accent); transition: color 0.4s; }
+        .ind-label { font-size: 0.55rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 0.3rem; }
+
+        .ind-value {
+            font-family: 'JetBrains Mono', monospace; font-size: 1.2rem;
+            font-weight: 700; color: var(--text-bright); margin-bottom: 0.35rem; transition: color 0.4s;
+        }
+
+        .mini-bar { width: 100%; height: 4px; background: rgba(255,255,255,0.05); border-radius: 4px; overflow: hidden; }
+        .mini-fill { height: 100%; border-radius: 4px; background: var(--accent); transition: width 0.5s ease, background 0.5s ease; }
+
+        .safety-badge {
+            display: inline-block; font-size: 0.5rem; font-weight: 700;
+            font-family: 'JetBrains Mono', monospace; letter-spacing: 0.1em;
+            padding: 0.18rem 0.55rem; border-radius: 6px;
+            background: var(--accent-dim); color: var(--accent); transition: all 0.4s;
+        }
+
+        .condition-text { font-size: 0.55rem; color: var(--text-muted); line-height: 1.4; margin-top: 0.25rem; }
+
+        /* KF Panel */
+        .kf-panel {
+            margin-top: 0.65rem;
+            background: rgba(11, 16, 24, 0.55);
+            backdrop-filter: blur(14px);
+            border: 1px solid rgba(20, 32, 46, 0.9);
+            border-radius: 12px; padding: 0.85rem;
+            box-shadow: 0 8px 28px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+        }
+
+        .kf-header { display: flex; align-items: center; gap: 0.45rem; font-size: 0.65rem; font-weight: 600; color: var(--text-bright); margin-bottom: 0.65rem; }
+        .kf-header i { color: var(--accent); font-size: 0.6rem; }
+
+        .kf-grid { display: grid; grid-template-columns: 1fr; gap: 0.5rem; }
+        @media (min-width: 768px) { .kf-grid { grid-template-columns: repeat(3, 1fr); } }
+
+        .kf-item-label { font-size: 0.55rem; font-family: 'JetBrains Mono', monospace; color: var(--text-muted); margin-bottom: 0.25rem; }
+        .kf-bar-row { display: flex; align-items: center; gap: 0.35rem; margin-bottom: 0.2rem; }
+        .kf-bar-tag { font-size: 0.45rem; font-family: 'JetBrains Mono', monospace; color: var(--text-muted); width: 26px; flex-shrink: 0; }
+        .kf-bar-track { flex: 1; height: 4px; background: rgba(255,255,255,0.04); border-radius: 4px; overflow: hidden; }
+        .kf-bar-fill { height: 100%; border-radius: 4px; transition: width 0.4s ease; }
+        .kf-bar-fill.meas { background: rgba(0,229,160,0.4); }
+        .kf-bar-fill.est { background: var(--accent); }
+
+        /* Log panel */
+        .log-panel {
+            margin-top: 0.65rem; background: var(--card);
+            border: 1px solid var(--card-border); border-radius: 12px; padding: 0.65rem 0.85rem;
+        }
+
+        .log-header { display: flex; align-items: center; gap: 0.4rem; font-size: 0.6rem; font-weight: 600; color: var(--text-muted); margin-bottom: 0.4rem; }
+        .log-header i { font-size: 0.55rem; }
+
+        .log-entries { max-height: 110px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--card-border) transparent; }
+        .log-entries::-webkit-scrollbar { width: 3px; }
+        .log-entries::-webkit-scrollbar-track { background: transparent; }
+        .log-entries::-webkit-scrollbar-thumb { background: var(--card-border); border-radius: 3px; }
+
+        .log-entry {
+            font-size: 0.5rem; font-family: 'JetBrains Mono', monospace;
+            color: var(--text-muted); padding: 0.12rem 0;
+            border-bottom: 1px solid rgba(255,255,255,0.02); display: flex; gap: 0.4rem;
+        }
+
+        .log-time { color: var(--text-muted); flex-shrink: 0; }
+        .log-msg { color: var(--text); }
+        .log-entry.warn .log-msg { color: var(--warning); }
+        .log-entry.alert .log-msg { color: var(--alert); }
+        .log-entry.safe .log-msg { color: var(--accent); }
+        .log-entry.fb .log-msg { color: var(--firebase); }
+
+        @keyframes fadeUp {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        .fade-in { animation: fadeUp 0.5s ease forwards; opacity: 0; }
+        .fade-in:nth-child(1) { animation-delay: 0.05s; }
+        .fade-in:nth-child(2) { animation-delay: 0.1s; }
+        .fade-in:nth-child(3) { animation-delay: 0.15s; }
+
+        /* Toast */
+        .toast-container { position: fixed; top: 70px; right: 12px; z-index: 200; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+
+        .toast {
+            padding: 0.5rem 0.75rem; border-radius: 8px; font-size: 0.6rem;
+            font-family: 'JetBrains Mono', monospace; color: var(--text-bright);
+            background: var(--card); border: 1px solid var(--card-border);
+            box-shadow: 0 4px 20px rgba(0,0,0,0.4); animation: toastIn 0.3s ease;
+            display: flex; align-items: center; gap: 0.4rem; max-width: 280px;
+        }
+
+        .toast.fb { border-color: rgba(255,202,40,0.3); }
+        .toast.fb i { color: var(--firebase); }
+        .toast.alrt { border-color: rgba(255,45,85,0.4); }
+        .toast.alrt i { color: var(--alert); }
+        .toast.ok { border-color: rgba(0,229,160,0.3); }
+        .toast.ok i { color: var(--accent); }
+
+        @keyframes toastIn { from { opacity: 0; transform: translateX(20px); } to { opacity: 1; transform: translateX(0); } }
+
+        @media (prefers-reduced-motion: reduce) {
+            *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+        }
+
+        @media (max-width: 400px) {
+            .alert-action-row { grid-template-columns: 1fr; }
+        }
+    </style>
+</head>
+<body>
+    <div class="scan-line" aria-hidden="true"></div>
+    <div class="toast-container" id="toast-container"></div>
+
+    <!-- Header -->
+    <header class="site-header">
+        <div class="header-left">
+            <div class="logo-icon"><i class="fas fa-satellite-dish"></i></div>
+            <div>
+                <div class="header-title">SHM Remote Controller</div>
+                <div class="header-sub">Kalman Filter · Structural Monitoring</div>
+            </div>
+        </div>
+        <div class="header-right">
+            <div class="fb-badge connecting" id="fb-badge">
+                <span class="fb-dot"></span>
+                <span id="fb-label">CONNECTING…</span>
+            </div>
+            <div class="live-badge"><span class="live-dot"></span>LIVE</div>
+            <div class="timestamp" id="timestamp"></div>
+            <button class="mute-btn" id="mute-btn" aria-label="Toggle alarm sound">
+                <i class="fas fa-volume-up" id="mute-icon"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Mode Banner -->
+    <div class="mode-banner safe" id="mode-banner">
+        <span class="manual-alert-tag" id="manual-alert-tag">MANUAL OVERRIDE</span>
+        <div class="mode-icon-box"><i class="fas fa-shield-alt" id="mode-icon"></i></div>
+        <div>
+            <span class="mode-label" id="mode-label">GOOD</span>
+            <span class="mode-desc" id="mode-desc">All parameters within normal range</span>
+        </div>
+    </div>
+
+    <!-- Emergency Alert Buttons -->
+    <div class="alert-action-row">
+        <button class="alert-btn alert-btn-trigger" id="alert-trigger-btn" aria-label="Trigger emergency alert">
+            <i class="fas fa-triangle-exclamation"></i>
+            <div>
+                EMERGENCY ALERT
+                <span class="alert-btn-sub" id="alert-trigger-sub">Tap to activate manual alert</span>
+            </div>
+        </button>
+        <button class="alert-btn alert-btn-reset disabled" id="alert-reset-btn" aria-label="Reset and acknowledge alert">
+            <i class="fas fa-rotate-left"></i>
+            <div>
+                ACKNOWLEDGE
+                <span class="alert-btn-sub" id="alert-reset-sub">No active alert to clear</span>
+            </div>
+        </button>
+    </div>
+
+    <!-- Firebase Sync Row -->
+    <div class="sync-row" id="sync-row">
+        <div class="sync-left">
+            <div class="sync-icon online" id="sync-icon"><i class="fas fa-cloud-arrow-up"></i></div>
+            <div class="sync-label">
+                <span class="sync-title" id="sync-title">Firebase Sync</span>
+                <span class="sync-sub" id="sync-sub">Establishing connection...</span>
+            </div>
+        </div>
+        <div class="sync-pulse" id="sync-pulse"></div>
+    </div>
+
+    <!-- Main Content -->
+    <main class="main-container">
+        <section class="mb-3">
+            <div class="controls-grid">
+                <!-- Strain -->
+                <div class="control-card fade-in" id="card-strain">
+                    <div class="remote-tag" id="remote-strain"><i class="fas fa-cloud-arrow-down"></i> REMOTE</div>
+                    <div class="card-head">
+                        <div class="card-head-left">
+                            <div class="card-icon"><i class="fas fa-compress-arrows-alt"></i></div>
+                            <span class="card-name">Strain</span>
+                        </div>
+                        <div class="card-status-dot"></div>
+                    </div>
+                    <div class="value-display">
+                        <span class="value-num" id="val-strain">0.0036</span>
+                        <span class="value-unit">ε</span>
+                    </div>
+                    <div class="progress-track"><div class="progress-fill" id="fill-strain" style="width:36%"></div></div>
+                    <div class="slider-row">
+                        <button class="ctrl-btn" data-sensor="strain" data-delta="-0.0002" aria-label="Decrease strain"><i class="fas fa-minus"></i></button>
+                        <input type="range" id="slider-strain" min="0" max="0.01" value="0.0036" step="0.0001" aria-label="Strain value">
+                        <button class="ctrl-btn" data-sensor="strain" data-delta="0.0002" aria-label="Increase strain"><i class="fas fa-plus"></i></button>
+                    </div>
+                    <canvas class="sparkline-canvas" id="spark-strain"></canvas>
+                    <div class="kf-row">
+                        <span class="kf-label">KF Est:</span>
+                        <span class="kf-value" id="kf-strain">0.0035 ε</span>
+                    </div>
+                </div>
+
+                <!-- Vibration -->
+                <div class="control-card fade-in" id="card-vibration">
+                    <div class="remote-tag" id="remote-vibration"><i class="fas fa-cloud-arrow-down"></i> REMOTE</div>
+                    <div class="card-head">
+                        <div class="card-head-left">
+                            <div class="card-icon"><i class="fas fa-wave-square"></i></div>
+                            <span class="card-name">Vibration</span>
+                        </div>
+                        <div class="card-status-dot"></div>
+                    </div>
+                    <div class="value-display">
+                        <span class="value-num" id="val-vibration">2.0</span>
+                        <span class="value-unit">Hz</span>
+                    </div>
+                    <div class="progress-track"><div class="progress-fill" id="fill-vibration" style="width:20%"></div></div>
+                    <div class="slider-row">
+                        <button class="ctrl-btn" data-sensor="vibration" data-delta="-0.1" aria-label="Decrease vibration"><i class="fas fa-minus"></i></button>
+                        <input type="range" id="slider-vibration" min="0" max="10" value="2" step="0.1" aria-label="Vibration value">
+                        <button class="ctrl-btn" data-sensor="vibration" data-delta="0.1" aria-label="Increase vibration"><i class="fas fa-plus"></i></button>
+                    </div>
+                    <canvas class="sparkline-canvas" id="spark-vibration"></canvas>
+                    <div class="kf-row">
+                        <span class="kf-label">KF Est:</span>
+                        <span class="kf-value" id="kf-vibration">2.0 Hz</span>
+                    </div>
+                </div>
+
+                <!-- Displacement -->
+                <div class="control-card fade-in" id="card-displacement">
+                    <div class="remote-tag" id="remote-displacement"><i class="fas fa-cloud-arrow-down"></i> REMOTE</div>
+                    <div class="card-head">
+                        <div class="card-head-left">
+                            <div class="card-icon"><i class="fas fa-arrows-alt-v"></i></div>
+                            <span class="card-name">Displacement</span>
+                        </div>
+                        <div class="card-status-dot"></div>
+                    </div>
+                    <div class="value-display">
+                        <span class="value-num" id="val-displacement">3.1</span>
+                        <span class="value-unit">mm</span>
+                    </div>
+                    <div class="progress-track"><div class="progress-fill" id="fill-displacement" style="width:31%"></div></div>
+                    <div class="slider-row">
+                        <button class="ctrl-btn" data-sensor="displacement" data-delta="-0.1" aria-label="Decrease displacement"><i class="fas fa-minus"></i></button>
+                        <input type="range" id="slider-displacement" min="0" max="10" value="3.1" step="0.1" aria-label="Displacement value">
+                        <button class="ctrl-btn" data-sensor="displacement" data-delta="0.1" aria-label="Increase displacement"><i class="fas fa-plus"></i></button>
+                    </div>
+                    <canvas class="sparkline-canvas" id="spark-displacement"></canvas>
+                    <div class="kf-row">
+                        <span class="kf-label">KF Est:</span>
+                        <span class="kf-value" id="kf-displacement">3.1 mm</span>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Health Assessment -->
+        <section>
+            <h2 class="section-title">Health Assessment</h2>
+            <div class="health-grid">
+                <div class="health-card">
+                    <div class="gauge-wrap">
+                        <svg viewBox="0 0 120 120" class="gauge-svg">
+                            <circle cx="60" cy="60" r="45" class="gauge-bg"/>
+                            <circle cx="60" cy="60" r="45" class="gauge-arc" id="gauge-arc" stroke-dasharray="283" stroke-dashoffset="0"/>
+                        </svg>
+                        <div class="gauge-center">
+                            <span class="gauge-val" id="health-score">89</span>
+                            <span class="gauge-lbl">Health %</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="health-card">
+                    <div class="ind-icon" id="crack-icon"><i class="fas fa-exclamation-triangle"></i></div>
+                    <div class="ind-label">Crack Probability</div>
+                    <div class="ind-value" id="crack-prob">15%</div>
+                    <div class="mini-bar"><div class="mini-fill" id="crack-bar" style="width:15%"></div></div>
+                </div>
+                <div class="health-card">
+                    <div class="ind-icon" id="safety-icon"><i class="fas fa-shield-alt"></i></div>
+                    <div class="ind-label">Safety Index</div>
+                    <div class="ind-value" id="safety-idx">1.00</div>
+                    <div class="safety-badge" id="safety-badge">OPTIMAL</div>
+                </div>
+                <div class="health-card">
+                    <div class="ind-icon" id="struct-icon"><i class="fas fa-building"></i></div>
+                    <div class="ind-label">Structure Status</div>
+                    <div class="ind-value" id="struct-status">GOOD</div>
+                    <div class="condition-text" id="condition-text">Status GOOD — all parameters nominal. Structure integrity confirmed.</div>
+                </div>
+            </div>
+
+            <!-- Kalman Filter Panel -->
+            <div class="kf-panel">
+                <div class="kf-header"><i class="fas fa-brain"></i> Kalman Filter Estimation</div>
+                <div class="kf-grid">
+                    <div>
+                        <div class="kf-item-label">Strain</div>
+                        <div class="kf-bar-row"><span class="kf-bar-tag">Meas</span><div class="kf-bar-track"><div class="kf-bar-fill meas" id="kfb-meas-strain" style="width:9%"></div></div></div>
+                        <div class="kf-bar-row"><span class="kf-bar-tag">Est</span><div class="kf-bar-track"><div class="kf-bar-fill est" id="kfb-est-strain" style="width:9%"></div></div></div>
+                    </div>
+                    <div>
+                        <div class="kf-item-label">Vibration</div>
+                        <div class="kf-bar-row"><span class="kf-bar-tag">Meas</span><div class="kf-bar-track"><div class="kf-bar-fill meas" id="kfb-meas-vibration" style="width:6.4%"></div></div></div>
+                        <div class="kf-bar-row"><span class="kf-bar-tag">Est</span><div class="kf-bar-track"><div class="kf-bar-fill est" id="kfb-est-vibration" style="width:6.2%"></div></div></div>
+                    </div>
+                    <div>
+                        <div class="kf-item-label">Displacement</div>
+                        <div class="kf-bar-row"><span class="kf-bar-tag">Meas</span><div class="kf-bar-track"><div class="kf-bar-fill meas" id="kfb-meas-displacement" style="width:4.2%"></div></div></div>
+                        <div class="kf-bar-row"><span class="kf-bar-tag">Est</span><div class="kf-bar-track"><div class="kf-bar-fill est" id="kfb-est-displacement" style="width:4%"></div></div></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Log panel -->
+            <div class="log-panel">
+                <div class="log-header"><i class="fas fa-terminal"></i> System Log</div>
+                <div class="log-entries" id="log-entries"></div>
+            </div>
+        </section>
+    </main>
+
+    <script type="module">
+        import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js';
+        import { getDatabase, ref, set, onValue } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js';
+
+        /* ===========================
+           Firebase Configuration (SDK v10+)
+        =========================== */
+        const firebaseConfig = {
+            apiKey: "AIzaSyAcmDsAvIa7_sNH8aXWlyE2GDqoWfNCZco",
+            authDomain: "man-kal.firebaseapp.com",
+            databaseURL: "https://man-kal-default-rtdb.asia-southeast1.firebasedatabase.app",
+            projectId: "man-kal",
+            storageBucket: "man-kal.firebasestorage.app",
+            messagingSenderId: "964848656144",
+            appId: "1:964848656144:web:4f0c031c4b65560b1c0f95",
+            measurementId: "G-7NGSJF9W9H"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        const db = getDatabase(app);
+        const sensorDataRef = ref(db, 'sensorData');
+        const connectedRef = ref(db, '.info/connected');
+
+        let fbConnected = false;
+        let fbRemoteSync = false;
+        let fbSuppressEcho = false;
+        let fbFirstConnect = true;
+        const remoteTimers = {};
+
+        function roundVal(n, decimals) {
+            const f = Math.pow(10, decimals);
+            return Math.round(n * f) / f;
+        }
+
+        function buildSensorPayload() {
+            computeDerivedMetrics();
+            const status = state.manualAlert ? 'ALERT' : state.mode;
+            const alertFlag = state.manualAlert || state.mode === 'ALERT';
+            return {
+                strain: roundVal(state.strain, 4),
+                vibration: roundVal(state.vibration, 1),
+                displacement: roundVal(state.displacement, 1),
+                health: state.health,
+                crackProbability: state.crackProb,
+                status,
+                alert: alertFlag,
+                timestamp: Math.floor(Date.now() / 1000)
+            };
+        }
+
+        function pushSensorData() {
+            if (!fbConnected || fbRemoteSync) return;
+            fbSuppressEcho = true;
+            return set(sensorDataRef, buildSensorPayload())
+                .catch((err) => {
+                    addLog('Firebase write failed: ' + err.message, 'alert');
+                    showToast('Write failed — check rules', 'fa-triangle-exclamation', 'alrt');
+                })
+                .finally(() => { fbSuppressEcho = false; });
+        }
+
+        onValue(connectedRef, (snap) => {
+            const connected = snap.val() === true;
+            if (connected === fbConnected) return;
+            fbConnected = connected;
+            updateFirebaseUI(connected);
+            if (connected) {
+                if (fbFirstConnect) {
+                    addLog('Firebase Realtime Database connected', 'fb');
+                    showToast('Firebase Connected', 'fa-cloud-arrow-up', 'fb');
+                    fbFirstConnect = false;
+                }
+                pushSensorData();
+            } else {
+                addLog('Firebase connection lost', 'alert');
+            }
+        });
+
+        onValue(sensorDataRef, (snap) => {
+            const data = snap.val();
+            if (!data || fbRemoteSync || fbSuppressEcho) return;
+
+            fbRemoteSync = true;
+            let changed = false;
+
+            ['strain', 'vibration', 'displacement'].forEach(key => {
+                if (data[key] === undefined || data[key] === null) return;
+                const cfg = CONFIG[key];
+                const remoteVal = Math.max(cfg.min, Math.min(cfg.max, Number(data[key])));
+                const threshold = key === 'strain' ? 0.00005 : 0.05;
+                if (Math.abs(remoteVal - state[key]) > threshold) {
+                    state[key] = remoteVal;
+                    els[key].slider.value = remoteVal;
+                    const tag = document.getElementById('remote-' + key);
+                    tag.classList.add('visible');
+                    clearTimeout(remoteTimers[key]);
+                    remoteTimers[key] = setTimeout(() => tag.classList.remove('visible'), 2000);
+                    changed = true;
+                }
+            });
+
+            if (data.alert === true && !state.manualAlert && data.status === 'ALERT') {
+                triggerManualAlert(true);
+            } else if (data.alert === false && state.manualAlert) {
+                resetManualAlert(true);
+            }
+
+            fbRemoteSync = false;
+            if (changed) {
+                detectMode();
+                updateUI();
+            }
+        });
+
+        function updateFirebaseUI(connected) {
+            const badge = document.getElementById('fb-badge');
+            const label = document.getElementById('fb-label');
+            const syncTitle = document.getElementById('sync-title');
+            const syncIcon = document.getElementById('sync-icon');
+            const syncSub = document.getElementById('sync-sub');
+            const syncPulse = document.getElementById('sync-pulse');
+
+            if (connected) {
+                badge.className = 'fb-badge connected';
+                label.textContent = 'Firebase Connected';
+                syncTitle.textContent = 'Firebase Connected';
+                syncIcon.className = 'sync-icon online';
+                syncIcon.innerHTML = '<i class="fas fa-cloud-arrow-up"></i>';
+                syncSub.textContent = 'sensorData/ · realtime sync active';
+                syncPulse.className = 'sync-pulse';
+            } else {
+                badge.className = 'fb-badge disconnected';
+                label.textContent = 'Connection Lost';
+                syncTitle.textContent = 'Connection Lost';
+                syncIcon.className = 'sync-icon offline';
+                syncIcon.innerHTML = '<i class="fas fa-cloud-slash"></i>';
+                syncSub.textContent = 'sensorData/ · writes paused until reconnect';
+                syncPulse.className = 'sync-pulse off';
+            }
+        }
+
+        window.adjust = function(key, delta) {
+            const cfg = CONFIG[key];
+            state[key] = Math.max(cfg.min, Math.min(cfg.max, state[key] + delta));
+            els[key].slider.value = state[key];
+            initAudio();
+            detectMode();
+            computeDerivedMetrics();
+            updateUI();
+            pushSensorData();
+        };
+
+        /* ===========================
+           Toast Notifications
+        =========================== */
+        function showToast(msg, icon, type) {
+            const container = document.getElementById('toast-container');
+            const toast = document.createElement('div');
+            toast.className = 'toast ' + (type || '');
+            toast.innerHTML = `<i class="fas ${icon || 'fa-info-circle'}"></i> ${msg}`;
+            container.appendChild(toast);
+            setTimeout(() => { toast.style.opacity = '0'; toast.style.transition = 'opacity 0.3s'; }, 3500);
+            setTimeout(() => toast.remove(), 4000);
+        }
+
+        /* ===========================
+           Configuration & State
+        =========================== */
+        const CONFIG = {
+            strain:       { min: 0, max: 0.01, unit: 'ε', step: 0.0001, warnAt: 0.006, alertAt: 0.0085, noise: 0.00015, kfR: 0.0002, decimals: 4 },
+            vibration:    { min: 0, max: 10,   unit: 'Hz', step: 0.1, warnAt: 5,   alertAt: 7.5,  noise: 0.08, kfR: 0.15, decimals: 1 },
+            displacement: { min: 0, max: 10,   unit: 'mm', step: 0.1, warnAt: 5,   alertAt: 7.5,  noise: 0.06, kfR: 0.12, decimals: 1 }
+        };
+
+        const state = {
+            strain: 0.0036, vibration: 2.0, displacement: 3.1,
+            mode: 'GOOD',
+            health: 89, crackProb: 15, safetyIdx: 0.85,
+            noisy: { strain: 0.0036, vibration: 2.0, displacement: 3.1 },
+            kalman: {
+                strain:       { est: 0.0036, P: 1, Q: 0.00001 },
+                vibration:    { est: 2.0,    P: 1, Q: 0.02 },
+                displacement: { est: 3.1,    P: 1, Q: 0.02 }
+            },
+            history: { strain: [], vibration: [], displacement: [] },
+            logs: [],
+            muted: false,
+            manualAlert: false,
+            manualAlertTime: null
+        };
+
+        const HISTORY_LEN = 50;
+
+        /* ===========================
+           DOM References
+        =========================== */
+        const els = {};
+        ['strain','vibration','displacement'].forEach(key => {
+            els[key] = {
+                card:    document.getElementById('card-' + key),
+                val:     document.getElementById('val-' + key),
+                fill:    document.getElementById('fill-' + key),
+                slider:  document.getElementById('slider-' + key),
+                spark:   document.getElementById('spark-' + key),
+                kf:      document.getElementById('kf-' + key),
+                kfbMeas: document.getElementById('kfb-meas-' + key),
+                kfbEst:  document.getElementById('kfb-est-' + key)
+            };
+        });
+
+        const modeBanner      = document.getElementById('mode-banner');
+        const modeLabel       = document.getElementById('mode-label');
+        const modeDesc        = document.getElementById('mode-desc');
+        const modeIcon        = document.getElementById('mode-icon');
+        const gaugeArc        = document.getElementById('gauge-arc');
+        const healthScore     = document.getElementById('health-score');
+        const crackProb       = document.getElementById('crack-prob');
+        const crackBar        = document.getElementById('crack-bar');
+        const crackIcon       = document.getElementById('crack-icon');
+        const safetyIdx       = document.getElementById('safety-idx');
+        const safetyBadge     = document.getElementById('safety-badge');
+        const safetyIcon      = document.getElementById('safety-icon');
+        const structStatus    = document.getElementById('struct-status');
+        const structIcon      = document.getElementById('struct-icon');
+        const condText        = document.getElementById('condition-text');
+        const logEntries      = document.getElementById('log-entries');
+        const muteBtn         = document.getElementById('mute-btn');
+        const muteIcon        = document.getElementById('mute-icon');
+        const timestampEl     = document.getElementById('timestamp');
+        const alertTriggerBtn = document.getElementById('alert-trigger-btn');
+        const alertResetBtn   = document.getElementById('alert-reset-btn');
+        const alertTriggerSub = document.getElementById('alert-trigger-sub');
+        const alertResetSub   = document.getElementById('alert-reset-sub');
+        const manualAlertTag  = document.getElementById('manual-alert-tag');
+
+        /* ===========================
+           Slider Events
+        =========================== */
+        document.querySelectorAll('.ctrl-btn[data-sensor]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const key = btn.dataset.sensor;
+                const delta = parseFloat(btn.dataset.delta);
+                window.adjust(key, delta);
+            });
+        });
+
+        ['strain','vibration','displacement'].forEach(key => {
+            els[key].slider.addEventListener('input', function() {
+                state[key] = parseFloat(this.value);
+                initAudio();
+                detectMode();
+                computeDerivedMetrics();
+                updateUI();
+                pushSensorData();
+            });
+        });
+
+        /* ===========================
+           MANUAL ALERT SYSTEM
+        =========================== */
+        function triggerManualAlert(fromRemote) {
+            if (state.manualAlert) return;
+
+            state.manualAlert = true;
+            state.manualAlertTime = new Date();
+
+            state.mode = 'ALERT';
+            onModeChange('GOOD', 'ALERT');
+
+            // UI updates
+            alertTriggerBtn.classList.add('active');
+            alertTriggerSub.textContent = 'ACTIVE — Manual override engaged';
+            alertResetBtn.classList.remove('disabled');
+            alertResetSub.textContent = 'Tap to acknowledge and clear alert';
+            manualAlertTag.classList.add('visible');
+
+            // Sound alarm
+            if (!state.muted) startAlarm();
+
+            // Logging
+            const source = fromRemote ? 'Remote dashboard' : 'Operator';
+            addLog(`${source} triggered EMERGENCY ALERT manually`, 'alert');
+            showToast('EMERGENCY ALERT activated', 'fa-triangle-exclamation', 'alrt');
+
+            pushSensorData();
+        }
+
+        function resetManualAlert(fromRemote) {
+            if (!state.manualAlert) return;
+
+            state.manualAlert = false;
+            state.manualAlertTime = null;
+
+            // Re-evaluate mode from current values
+            detectMode();
+
+            // Stop alarm
+            stopAlarm();
+
+            // UI updates
+            alertTriggerBtn.classList.remove('active');
+            alertTriggerSub.textContent = 'Tap to activate manual alert';
+            alertResetBtn.classList.add('disabled');
+            alertResetSub.textContent = 'No active alert to clear';
+            manualAlertTag.classList.remove('visible');
+
+            // Logging
+            const source = fromRemote ? 'Remote dashboard' : 'Operator';
+            addLog(`${source} acknowledged and cleared manual alert`, 'safe');
+            showToast('Alert acknowledged — system reset', 'fa-rotate-left', 'ok');
+
+            pushSensorData();
+        }
+
+        // Button click handlers
+        alertTriggerBtn.addEventListener('click', () => {
+            initAudio();
+            triggerManualAlert(false);
+        });
+
+        alertResetBtn.addEventListener('click', () => {
+            resetManualAlert(false);
+        });
+
+        /* ===========================
+           Kalman Filter
+        =========================== */
+        function kalmanUpdate(key) {
+            const kf = state.kalman[key];
+            const cfg = CONFIG[key];
+            const measurement = state.noisy[key];
+            kf.P = kf.P + kf.Q;
+            const K = kf.P / (kf.P + cfg.kfR);
+            kf.est = kf.est + K * (measurement - kf.est);
+            kf.P = (1 - K) * kf.P;
+            kf.est = Math.max(cfg.min, Math.min(cfg.max, kf.est));
+        }
+
+        /* ===========================
+           Noise Simulation
+        =========================== */
+        function addNoise() {
+            ['strain','vibration','displacement'].forEach(key => {
+                const cfg = CONFIG[key];
+                const n = (Math.random() - 0.5) * 2 * cfg.noise;
+                state.noisy[key] = Math.max(cfg.min, Math.min(cfg.max, state[key] + n));
+            });
+        }
+
+        /* ===========================
+           Mode Detection
+        =========================== */
+        function detectMode() {
+            if (state.manualAlert) {
+                if (state.mode !== 'ALERT') {
+                    state.mode = 'ALERT';
+                    onModeChange('GOOD', 'ALERT');
+                }
+                return;
+            }
+
+            let mode = 'GOOD';
+            ['strain','vibration','displacement'].forEach(key => {
+                const v = state[key];
+                const cfg = CONFIG[key];
+                if (v >= cfg.alertAt) mode = 'ALERT';
+                else if (v >= cfg.warnAt && mode !== 'ALERT') mode = 'WARNING';
+            });
+
+            computeDerivedMetrics();
+            if (state.crackProb >= 55 || state.health <= 35) mode = 'ALERT';
+            else if ((state.crackProb >= 20 || state.health < 80) && mode === 'GOOD') mode = 'WARNING';
+
+            if (mode !== state.mode) {
+                const prev = state.mode;
+                state.mode = mode;
+                onModeChange(prev, mode);
+            }
+        }
+
+        function onModeChange(from, to) {
+            const msgs = {
+                GOOD: 'Condition GOOD — parameters nominal',
+                WARNING: 'WARNING — elevated structural readings',
+                ALERT: 'ALERT — dangerous condition detected'
+            };
+            addLog(msgs[to], to === 'GOOD' ? 'safe' : to.toLowerCase());
+
+            if (to === 'ALERT' && !state.muted) startAlarm();
+            if (to !== 'ALERT' && !state.manualAlert) stopAlarm();
+
+            document.body.classList.remove('alert-mode','warning-mode');
+            if (to === 'ALERT') document.body.classList.add('alert-mode');
+            if (to === 'WARNING') document.body.classList.add('warning-mode');
+        }
+
+        /* ===========================
+           Health & Crack Probability
+        =========================== */
+        function computeDerivedMetrics() {
+            const strainScore = (state.strain / CONFIG.strain.max) * 12;
+            const vibScore = (state.vibration / CONFIG.vibration.max) * 18;
+            const dispScore = (state.displacement / CONFIG.displacement.max) * 15;
+            state.crackProb = Math.min(100, Math.round(strainScore + vibScore + dispScore));
+
+            if (state.manualAlert) {
+                state.health = 0;
+                state.safetyIdx = 0;
+                state.crackProb = 100;
+            } else {
+                state.health = Math.max(0, Math.min(100, Math.round(100 - state.crackProb * 0.733)));
+                state.safetyIdx = Math.round((state.health / 100) * 100) / 100;
+            }
+        }
+
+        function calcHealth() {
+            computeDerivedMetrics();
+        }
+
+        function getCondition() {
+            if (state.manualAlert) return 'MANUAL EMERGENCY ALERT active. Operator-initiated emergency protocol engaged.';
+
+            const warnKeys = [], alertKeys = [];
+            ['strain','vibration','displacement'].forEach(key => {
+                const v = state[key]; const cfg = CONFIG[key];
+                if (v >= cfg.alertAt) alertKeys.push(key);
+                else if (v >= cfg.warnAt) warnKeys.push(key);
+            });
+            if (alertKeys.length > 0) {
+                if (alertKeys.length >= 2) return 'Multi-parameter critical failure detected. Immediate inspection required.';
+                return `Critical ${alertKeys[0]} level. Structural integrity at risk — emergency assessment needed.`;
+            }
+            if (warnKeys.length > 0) {
+                if (warnKeys.length >= 2) return `Elevated ${warnKeys.join(' & ')} detected. Enhanced monitoring active.`;
+                return `Elevated ${warnKeys[0]} detected. Monitoring closely for escalation.`;
+            }
+            return 'All parameters nominal. Structure integrity confirmed.';
+        }
+
+        function getStructStatus() {
+            if (state.manualAlert) return 'ALERT';
+            if (state.mode === 'ALERT') return 'ALERT';
+            if (state.mode === 'WARNING') return 'WARNING';
+            return 'GOOD';
+        }
+
+        function getSafetyBadge() {
+            if (state.manualAlert) return 'EMERGENCY';
+            if (state.safetyIdx >= 0.8) return 'OPTIMAL';
+            if (state.safetyIdx >= 0.6) return 'ADEQUATE';
+            if (state.safetyIdx >= 0.4) return 'MARGINAL';
+            if (state.safetyIdx >= 0.2) return 'POOR';
+            return 'CRITICAL';
+        }
+
+        /* ===========================
+           History / Sparklines
+        =========================== */
+        function updateHistory() {
+            ['strain','vibration','displacement'].forEach(key => {
+                state.history[key].push(state.noisy[key]);
+                if (state.history[key].length > HISTORY_LEN) state.history[key].shift();
+            });
+        }
+
+        function drawSparkline(key) {
+            const canvas = els[key].spark;
+            const ctx = canvas.getContext('2d');
+            const dpr = window.devicePixelRatio || 1;
+            const rect = canvas.getBoundingClientRect();
+            canvas.width = rect.width * dpr;
+            canvas.height = rect.height * dpr;
+            ctx.scale(dpr, dpr);
+            const w = rect.width, h = rect.height;
+            const data = state.history[key];
+            const cfg = CONFIG[key];
+            ctx.clearRect(0, 0, w, h);
+            if (data.length < 2) return;
+
+            const card = els[key].card;
+            let lineColor = 'rgba(0,229,160,0.7)', fillColor = 'rgba(0,229,160,0.08)';
+            if (card.classList.contains('card-alert')) { lineColor = 'rgba(255,45,85,0.7)'; fillColor = 'rgba(255,45,85,0.08)'; }
+            else if (card.classList.contains('card-warning')) { lineColor = 'rgba(255,184,0,0.7)'; fillColor = 'rgba(255,184,0,0.08)'; }
+
+            const maxVal = Math.max(cfg.max * 0.1, ...data);
+            const step = w / (HISTORY_LEN - 1);
+
+            ctx.beginPath();
+            for (let i = 0; i < data.length; i++) {
+                const x = i * step;
+                const y = h - (data[i] / maxVal) * (h - 4) - 2;
+                if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+            }
+            ctx.strokeStyle = lineColor; ctx.lineWidth = 1.5; ctx.lineJoin = 'round'; ctx.stroke();
+
+            const lastX = (data.length - 1) * step;
+            ctx.lineTo(lastX, h); ctx.lineTo(0, h); ctx.closePath();
+            ctx.fillStyle = fillColor; ctx.fill();
+        }
+
+        /* ===========================
+           UI Update
+        =========================== */
+        function updateUI() {
+            const now = new Date();
+            timestampEl.textContent = now.toLocaleTimeString('en-US', { hour12: false }) + '.' + String(now.getMilliseconds()).padStart(3,'0');
+
+            ['strain','vibration','displacement'].forEach(key => {
+                const cfg = CONFIG[key];
+                const v = state[key];
+                const kf = state.kalman[key];
+                const pct = (v / cfg.max) * 100;
+                const kfPct = (kf.est / cfg.max) * 100;
+                const measPct = (state.noisy[key] / cfg.max) * 100;
+
+                els[key].val.textContent = v.toFixed(cfg.decimals);
+                els[key].fill.style.width = pct + '%';
+
+                const card = els[key].card;
+                card.classList.remove('card-warning','card-alert');
+
+                // Manual alert forces all cards into alert state
+                if (state.manualAlert) {
+                    card.classList.add('card-alert');
+                } else if (v >= cfg.alertAt) {
+                    card.classList.add('card-alert');
+                } else if (v >= cfg.warnAt) {
+                    card.classList.add('card-warning');
+                }
+
+                els[key].kf.textContent = kf.est.toFixed(cfg.decimals) + ' ' + cfg.unit;
+                els[key].kfbMeas.style.width = Math.min(100, measPct) + '%';
+                els[key].kfbEst.style.width = Math.min(100, kfPct) + '%';
+                els[key].slider.value = v;
+                drawSparkline(key);
+            });
+
+            // Mode banner
+            modeBanner.className = 'mode-banner ' + (state.mode === 'GOOD' ? 'safe' : state.mode.toLowerCase());
+            modeLabel.textContent = state.mode;
+            if (state.manualAlert) modeLabel.textContent = 'MANUAL ALERT';
+            const modeIcons = { GOOD: 'fa-shield-alt', WARNING: 'fa-exclamation-triangle', ALERT: 'fa-radiation' };
+            modeIcon.className = 'fas ' + (modeIcons[state.mode] || 'fa-shield-alt');
+            const modeDescs = {
+                GOOD: 'All parameters within normal range — status GOOD',
+                WARNING: 'Threshold exceeded — status WARNING, enhanced monitoring',
+                ALERT: state.manualAlert ? 'Manual emergency override — press ACKNOWLEDGE to clear' : 'Critical condition — status ALERT, immediate action required'
+            };
+            modeDesc.textContent = modeDescs[state.mode];
+
+            // Manual alert tag on banner
+            if (state.manualAlert) manualAlertTag.classList.add('visible');
+            else manualAlertTag.classList.remove('visible');
+
+            // Alert button sub-text updates
+            if (state.manualAlert && state.manualAlertTime) {
+                const elapsed = Math.round((Date.now() - state.manualAlertTime.getTime()) / 1000);
+                const mins = Math.floor(elapsed / 60);
+                const secs = elapsed % 60;
+                alertTriggerSub.textContent = `ACTIVE for ${mins}m ${secs}s`;
+            }
+
+            // Health gauge
+            const circumference = 2 * Math.PI * 45;
+            const offset = circumference * (1 - state.health / 100);
+            gaugeArc.style.strokeDashoffset = offset;
+
+            let gaugeColor = '#00e5a0';
+            if (state.manualAlert) gaugeColor = '#ff2d55';
+            else if (state.mode === 'ALERT') gaugeColor = '#ff2d55';
+            else if (state.mode === 'WARNING') gaugeColor = '#ffb800';
+            else if (state.health < 60) gaugeColor = '#ffb800';
+            gaugeArc.style.stroke = gaugeColor;
+            healthScore.textContent = state.health;
+            healthScore.style.color = gaugeColor;
+
+            // Crack probability
+            const displayCrack = state.manualAlert ? 100 : state.crackProb;
+            crackProb.textContent = displayCrack + '%';
+            crackBar.style.width = displayCrack + '%';
+            let crackColor = '#00e5a0';
+            if (displayCrack > 60) crackColor = '#ff2d55';
+            else if (displayCrack > 30) crackColor = '#ffb800';
+            crackBar.style.background = crackColor;
+            crackProb.style.color = crackColor;
+            crackIcon.style.color = crackColor;
+
+            // Safety index
+            const displaySI = state.manualAlert ? 0 : state.safetyIdx;
+            safetyIdx.textContent = displaySI.toFixed(2);
+            let siColor = '#00e5a0';
+            if (displaySI < 0.4) siColor = '#ff2d55';
+            else if (displaySI < 0.7) siColor = '#ffb800';
+            safetyIdx.style.color = siColor;
+            safetyIcon.style.color = siColor;
+
+            const badge = getSafetyBadge();
+            safetyBadge.textContent = badge;
+            let badgeBg = 'rgba(0,229,160,0.12)', badgeColor = '#00e5a0';
+            if (badge === 'EMERGENCY' || badge === 'MARGINAL' || badge === 'POOR' || badge === 'CRITICAL') { badgeBg = 'rgba(255,45,85,0.12)'; badgeColor = '#ff2d55'; }
+            else if (badge === 'ADEQUATE') { badgeBg = 'rgba(255,184,0,0.12)'; badgeColor = '#ffb800'; }
+            safetyBadge.style.background = badgeBg;
+            safetyBadge.style.color = badgeColor;
+
+            const ss = getStructStatus();
+            structStatus.textContent = ss;
+            let ssColor = '#00e5a0';
+            if (ss === 'ALERT') ssColor = '#ff2d55';
+            else if (ss === 'WARNING') ssColor = '#ffb800';
+            structStatus.style.color = ssColor;
+            structIcon.style.color = ssColor;
+            condText.textContent = getCondition();
+        }
+
+        /* ===========================
+           System Log
+        =========================== */
+        function addLog(msg, type) {
+            const now = new Date();
+            const time = now.toLocaleTimeString('en-US', { hour12: false });
+            state.logs.unshift({ time, msg, type });
+            if (state.logs.length > 50) state.logs.pop();
+            renderLogs();
+        }
+
+        function renderLogs() {
+            logEntries.innerHTML = state.logs.slice(0, 20).map(l =>
+                `<div class="log-entry ${l.type}"><span class="log-time">${l.time}</span><span class="log-msg">${l.msg}</span></div>`
+            ).join('');
+        }
+
+        /* ===========================
+           Sound Alarm
+        =========================== */
+        let audioCtx = null;
+        let alarmTimer = null;
+        let alarmActive = false;
+
+        function initAudio() {
+            if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+        }
+
+        function playBeep() {
+            if (!audioCtx || state.muted) return;
+            try {
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.connect(gain); gain.connect(audioCtx.destination);
+                // Manual alert uses a more urgent double-beep pattern
+                if (state.manualAlert) {
+                    osc.frequency.value = 960; osc.type = 'square';
+                    gain.gain.setValueAtTime(0.15, audioCtx.currentTime);
+                    gain.gain.exponentialRampToValueAtTime(0.005, audioCtx.currentTime + 0.15);
+                } else {
+                    osc.frequency.value = 880; osc.type = 'sine';
+                    gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+                    gain.gain.exponentialRampToValueAtTime(0.005, audioCtx.currentTime + 0.25);
+                }
+                osc.start(); osc.stop(audioCtx.currentTime + 0.25);
+            } catch(e) {}
+        }
+
+        function startAlarm() {
+            if (alarmActive || state.muted) return;
+            alarmActive = true; playBeep();
+            const interval = state.manualAlert ? 800 : 1200;
+            alarmTimer = setInterval(() => {
+                if (state.mode === 'ALERT' && !state.muted) playBeep(); else stopAlarm();
+            }, interval);
+        }
+
+        function stopAlarm() {
+            alarmActive = false;
+            if (alarmTimer) { clearInterval(alarmTimer); alarmTimer = null; }
+        }
+
+        muteBtn.addEventListener('click', () => {
+            state.muted = !state.muted;
+            muteIcon.className = state.muted ? 'fas fa-volume-mute' : 'fas fa-volume-up';
+            muteBtn.classList.toggle('muted', state.muted);
+            if (state.muted) { stopAlarm(); addLog('Alarm muted by operator', 'warn'); }
+            else { addLog('Alarm unmuted', 'safe'); initAudio(); if (state.mode === 'ALERT') startAlarm(); }
+        });
+
+        /* ===========================
+           Periodic Log Messages
+        =========================== */
+        let logCounter = 0;
+
+        function autoLog() {
+            logCounter++;
+            if (logCounter % 30 === 0) {
+                if (state.manualAlert) {
+                    const msgs = ['MANUAL ALERT still active — awaiting acknowledgement', 'Emergency protocol ongoing', 'Personnel notification dispatched'];
+                    addLog(msgs[Math.floor(Math.random() * msgs.length)], 'alert');
+                } else if (state.mode === 'GOOD') {
+                    const msgs = ['Routine scan complete — no anomalies', 'Sensor calibration verified', 'Structural baseline confirmed', 'All channels nominal', 'Monitoring cycle completed'];
+                    addLog(msgs[Math.floor(Math.random() * msgs.length)], 'safe');
+                } else if (state.mode === 'WARNING') {
+                    const msgs = ['Elevated readings persist — monitoring', 'Trend analysis in progress', 'Anomaly tracking active', 'Data logging accelerated'];
+                    addLog(msgs[Math.floor(Math.random() * msgs.length)], 'warn');
+                } else {
+                    const msgs = ['CRITICAL: Sustained alert condition', 'Emergency protocol remains active', 'Structural assessment urgently needed', 'Automatic notification dispatched'];
+                    addLog(msgs[Math.floor(Math.random() * msgs.length)], 'alert');
+                }
+            }
+
+            if (logCounter % 75 === 0 && fbConnected) {
+                addLog('Firebase sync heartbeat OK — ' + Math.round(state.health) + '% health', 'fb');
+            }
+        }
+
+        /* ===========================
+           Main Update Loop
+        =========================== */
+        const TICK_MS = 200;
+        let fbHeartbeat = 0;
+
+        function tick() {
+            addNoise();
+            ['strain','vibration','displacement'].forEach(key => kalmanUpdate(key));
+            updateHistory();
+            detectMode();
+            updateUI();
+            autoLog();
+
+            fbHeartbeat++;
+            if (fbConnected && fbHeartbeat % 15 === 0) {
+                pushSensorData();
+            }
+        }
+
+        /* ===========================
+           Initialization
+        =========================== */
+        function init() {
+            ['strain','vibration','displacement'].forEach(key => {
+                for (let i = 0; i < 10; i++) {
+                    state.history[key].push(state[key] + (Math.random() - 0.5) * CONFIG[key].noise * 2);
+                }
+            });
+
+            addLog('SHM Remote Controller initialized', 'safe');
+            addLog('Kalman Filter estimation active', 'safe');
+            addLog('All sensor channels online', 'safe');
+            addLog('Emergency alert system ready', 'safe');
+            addLog('Connecting to Firebase — path sensorData/', 'fb');
+            computeDerivedMetrics();
+            updateFirebaseUI(false);
+
+            tick();
+            setInterval(tick, TICK_MS);
+            pushSensorData();
+
+            document.addEventListener('click', () => initAudio(), { once: true });
+            document.addEventListener('touchstart', () => initAudio(), { once: true });
+        }
+
+        init();
+    </script>
+</body>
+</html>
